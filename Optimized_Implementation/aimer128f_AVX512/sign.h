@@ -53,6 +53,11 @@ void commit_and_expand_tape_x4(tape_t *tapes, uint8_t *commits,
                                const hash_instance_x4 *ctx_precom,
                                const uint8_t *seeds, size_t rep, size_t party);
 
+#define commit_and_expand_tape_x8 AIMER_NAMESPACE(commit_and_expand_tape_x8)
+void commit_and_expand_tape_x8(tape_t *tapes, uint8_t *commits,
+                               const hash_instance_x8 *ctx_precom,
+                               const uint8_t *seeds, size_t rep, size_t party);
+
 #define run_phase_1 AIMER_NAMESPACE(run_phase_1)
 void run_phase_1(signature_t *sign,
                  uint8_t commits[AIMER_T][AIMER_N][AIMER_COMMIT_SIZE],
@@ -65,5 +70,20 @@ void run_phase_1(signature_t *sign,
 void run_phase_2_and_3(signature_t *sign,
                        GF alpha_v_shares[AIMER_T][2][AIMER_N],
                        const mult_chk_N_t mult_chk[AIMER_T]);
+
+#define run_phase_1_AVX512 AIMER_NAMESPACE(run_phase_1_AVX512)
+void run_phase_1_AVX512(signature_t *sign,
+                        uint8_t commits[AIMER_T][AIMER_N][AIMER_COMMIT_SIZE],
+                        uint8_t nodes[AIMER_T][2 * AIMER_N - 1][AIMER_SEED_SIZE],
+                        mult_chk_N_t mult_chk[AIMER_T],
+                        GF alpha_v_shares[AIMER_T][2][AIMER_N],
+                        const uint8_t *sk, const uint8_t *m, size_t mlen);
+
+#define run_phase_2_to_5 AIMER_NAMESPACE(run_phase_2_to_5)
+void run_phase_2_to_5(signature_t *sign,
+                      uint8_t commits[AIMER_T][AIMER_N][AIMER_COMMIT_SIZE],
+                      uint8_t nodes[AIMER_T][2 * AIMER_N - 1][AIMER_SEED_SIZE],
+                      const mult_chk_N_t mult_chk[AIMER_T],
+                      GF alpha_v_shares[AIMER_T][2][AIMER_N]);
 
 #endif // SIGN_H

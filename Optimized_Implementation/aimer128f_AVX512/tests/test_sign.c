@@ -50,6 +50,7 @@ int main(void)
 
 
     ret = crypto_sign_open(m2, &mlen, sm, smlen, pk);
+    ret |= crypto_sign_open_AVX512(m2, &mlen, sm, smlen, pk);
 
     if (ret)
     {
@@ -83,7 +84,7 @@ int main(void)
     while (!b);
     sm[j % (MLEN + CRYPTO_BYTES)] += b;
     ret = crypto_sign_open(m2, &mlen, sm, smlen, pk);
-    if (!ret)
+    if (!ret || !crypto_sign_open_AVX512(m2, &mlen, sm, smlen, pk))
     {
       printf("Trivial forgeries possible\n");
       return -1;

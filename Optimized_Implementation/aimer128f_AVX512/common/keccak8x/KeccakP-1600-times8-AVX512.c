@@ -1,7 +1,14 @@
-#include <stdint.h>
-#include "shake128.h"
+// SPDX-License-Identifier: MIT
+//
+// Keccak-p[1600] x8 com AVX-512 -- ver KeccakP-1600-times8-SnP.h.
 
-const ALIGN2 uint64_t RC[200] = {
+#include "KeccakP-1600-times8-SnP.h"
+#include <string.h>
+
+#define KECCAK8X_INLINE static inline __attribute__((always_inline))
+
+// Constantes de rodada, replicadas nas 8 palavras de 64 bits.
+static const uint64_t RC[192] __attribute__((aligned(64))) = {
     0x0000000000000001,0x0000000000000001,0x0000000000000001,0x0000000000000001, 0x0000000000000001,0x0000000000000001,0x0000000000000001,0x0000000000000001,
     0x0000000000008082,0x0000000000008082,0x0000000000008082,0x0000000000008082, 0x0000000000008082,0x0000000000008082,0x0000000000008082,0x0000000000008082,
     0x800000000000808A,0x800000000000808A,0x800000000000808A,0x800000000000808A, 0x800000000000808A,0x800000000000808A,0x800000000000808A,0x800000000000808A,
@@ -28,15 +35,148 @@ const ALIGN2 uint64_t RC[200] = {
     0x8000000080008008,0x8000000080008008,0x8000000080008008,0x8000000080008008, 0x8000000080008008,0x8000000080008008,0x8000000080008008,0x8000000080008008
   };
 
-//   void print_512(__m512i x){
-//     uint64_t c[8];
-//     _mm512_store_si512((__m512i*)c,x);
-//     printf("\n 0 = %8.16lx\t  1 = %8.16lx\t  2 = %8.16lx\t  3 = %8.16lx\t\n 4 = %8.16lx\t  5 = %8.16lx\t  6 = %8.16lx\t  7 = %8.16lx\t\n", c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]);
-// }
+/* ------------------------------------------------------------------------ */
+/* Transposicao 8 instancias x 4 lanes                                        */
+/* ------------------------------------------------------------------------ */
+//
+// Um "bloco" sao 4 lanes consecutivas do estado, lane0 .. lane0+3, isto e,
+// os bytes [8*lane0, 8*lane0 + 32).  Em memoria (lado do usuario) o bloco de
+// uma instancia sao 4 palavras de 64 bits; no estado sao 4 registradores com 8 instancias cada.
+//
+//   Z[j] = ( inst j: w0 w1 w2 w3 | inst j+4: w0 w1 w2 w3 ),  j = 0..3
+//   L[k] = ( inst 0..7: wk ),                                 k = 0..3
+//
+// A mesma sequencia de unpack/permutex2var leva Z -> L e L -> Z (involucao).
+KECCAK8X_INLINE void transpose_4x8(__m512i out[4], const __m512i in[4])
+{
+  const __m512i i0 = _mm512_set_epi64(13, 12, 5, 4, 9, 8, 1, 0);
+  const __m512i i1 = _mm512_set_epi64(15, 14, 7, 6, 11, 10, 3, 2);
 
-  /*organizar depois - função keccak*/
+  __m512i lo01 = _mm512_unpacklo_epi64(in[0], in[1]);
+  __m512i lo23 = _mm512_unpacklo_epi64(in[2], in[3]);
+  __m512i hi01 = _mm512_unpackhi_epi64(in[0], in[1]);
+  __m512i hi23 = _mm512_unpackhi_epi64(in[2], in[3]);
 
-void keccakf(__m512i *s){
+  out[0] = _mm512_permutex2var_epi64(lo01, i0, lo23);
+  out[1] = _mm512_permutex2var_epi64(hi01, i0, hi23);
+  out[2] = _mm512_permutex2var_epi64(lo01, i1, lo23);
+  out[3] = _mm512_permutex2var_epi64(hi01, i1, hi23);
+}
+
+// Mascara de bytes [start, end) dentro de um bloco de 32 bytes (4 lanes).
+KECCAK8X_INLINE __mmask32 block_mask(unsigned int start, unsigned int end)
+{
+  uint32_t hi = (end >= 32) ? 0xFFFFFFFFu : ((1u << end) - 1u);
+  uint32_t lo = (1u << start) - 1u;
+  return (__mmask32)(hi & ~lo);
+}
+
+// Ponteiro p + delta (delta pode ser negativo).  So e usado em loads/stores
+// mascarados: os bytes fora da mascara nao sao acessados (fault suppression
+// do AVX-512), entao o endereco efetivo sempre cai dentro do buffer do usuario.
+#define PTR_OFFSET(p, delta) ((void *)((uintptr_t)(p) + (uintptr_t)(intptr_t)(delta)))
+
+/* ------------------------------------------------------------------------ */
+
+void KeccakP1600times8_InitializeAll(KeccakP1600times8_states *states)
+{
+  for (int i = 0; i < 25; i++)
+  {
+    states->s[i] = _mm512_setzero_si512();
+  }
+}
+
+void KeccakP1600times8_AddBytesAll(KeccakP1600times8_states *states,
+                                   const uint8_t *const data[8],
+                                   unsigned int offset, unsigned int length)
+{
+  __m512i Z[4], L[4];
+
+  const unsigned int end = offset + length;
+
+  // Blocos de 4 lanes a partir da primeira lane tocada: uma entrada de ate
+  // 25 bytes (ou 32, se alinhada a lane) usa uma unica transposicao.
+  for (unsigned int lane0 = offset >> 3; (lane0 << 3) < end; lane0 += 4)
+  {
+    const unsigned int base = lane0 << 3;
+    const __mmask32 mask = block_mask(base < offset ? offset - base : 0, end - base);
+    const intptr_t delta = (intptr_t)base - (intptr_t)offset;
+    for (int j = 0; j < 4; j++)
+    {
+      __m256i lo = _mm256_maskz_loadu_epi8(mask, PTR_OFFSET(data[j], delta));
+      __m256i hi = _mm256_maskz_loadu_epi8(mask, PTR_OFFSET(data[j + 4], delta));
+      Z[j] = _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
+    }
+    transpose_4x8(L, Z);
+    for (unsigned int k = 0; k < 4 && lane0 + k < 25; k++)
+    {
+      states->s[lane0 + k] = _mm512_xor_si512(states->s[lane0 + k], L[k]);
+    }
+  }
+}
+
+void KeccakP1600times8_AddBytesAll_1(KeccakP1600times8_states *states,
+                                     const uint8_t *data,
+                                     unsigned int offset, unsigned int length)
+{
+  const unsigned int end = offset + length;
+
+  // Blocos de 4 lanes a partir da primeira lane tocada: uma entrada de ate
+  // 25 bytes (ou 32, se alinhada a lane) usa uma unica transposicao.
+  for (unsigned int lane0 = offset >> 3; (lane0 << 3) < end; lane0 += 4)
+  {
+    const unsigned int base = lane0 << 3;
+    const __mmask32 mask = block_mask(base < offset ? offset - base : 0, end - base);
+    const intptr_t delta = (intptr_t)base - (intptr_t)offset;
+    __m512i w = _mm512_castsi256_si512(
+        _mm256_maskz_loadu_epi8(mask, PTR_OFFSET(data, delta)));
+    for (unsigned int k = 0; k < 4 && lane0 + k < 25; k++)
+    {
+      __m512i lane = _mm512_permutexvar_epi64(_mm512_set1_epi64(k), w);
+      states->s[lane0 + k] = _mm512_xor_si512(states->s[lane0 + k], lane);
+    }
+  }
+}
+
+void KeccakP1600times8_ExtractBytesAll(const KeccakP1600times8_states *states,
+                                       uint8_t *const data[8],
+                                       unsigned int offset, unsigned int length)
+{
+  __m512i Z[4], L[4];
+
+  const unsigned int end = offset + length;
+
+  // Blocos de 4 lanes a partir da primeira lane tocada: uma entrada de ate
+  // 25 bytes (ou 32, se alinhada a lane) usa uma unica transposicao.
+  for (unsigned int lane0 = offset >> 3; (lane0 << 3) < end; lane0 += 4)
+  {
+    const unsigned int base = lane0 << 3;
+    const __mmask32 mask = block_mask(base < offset ? offset - base : 0, end - base);
+    const intptr_t delta = (intptr_t)base - (intptr_t)offset;
+    for (unsigned int k = 0; k < 4; k++)
+    {
+      L[k] = (lane0 + k < 25) ? states->s[lane0 + k] : _mm512_setzero_si512();
+    }
+    transpose_4x8(Z, L);
+    for (int j = 0; j < 4; j++)
+    {
+      _mm256_mask_storeu_epi8(PTR_OFFSET(data[j], delta), mask,
+                              _mm512_castsi512_si256(Z[j]));
+      _mm256_mask_storeu_epi8(PTR_OFFSET(data[j + 4], delta), mask,
+                              _mm512_extracti64x4_epi64(Z[j], 1));
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Permutacao                                                                 */
+/* ------------------------------------------------------------------------ */
+// Duas rodadas por iteracao; a segunda ja usa a renomeacao de lanes da
+// primeira (pi aplicado por indice), evitando copias entre registradores.
+
+void KeccakP1600times8_PermuteAll_24rounds(KeccakP1600times8_states *states)
+{
+    __m512i *s = states->s;
     __m512i aux[12];
     int i;
 	for(i=0;i<24;i=i+2){
@@ -97,7 +237,7 @@ void keccakf(__m512i *s){
         s[6] = _mm512_ternarylogic_epi64(aux[3],aux[4],s[0],0xD2);/*s[6] = s3*/
         s[0] = _mm512_ternarylogic_epi64(s[0],aux[1],aux[2],0xD2);/*s[0] = s0*/
         s[12] = _mm512_ternarylogic_epi64(aux[1],aux[2],aux[3],0xD2);/*s[12] = s1*/
-        aux[6] = _mm512_loadu_si512((__m512i*)RC+i);
+        aux[6] = _mm512_loadu_si512((const __m512i*)RC+i);
         s[24] = _mm512_ternarylogic_epi64(aux[2],aux[3],aux[4],0xD2);/*s[24] = s2*/
         
         s[0] = _mm512_xor_si512(s[0],aux[6]);
@@ -211,7 +351,7 @@ void keccakf(__m512i *s){
         s[4] = _mm512_ternarylogic_epi64(aux[4],s[0],aux[1],0xD2);/*s[4] = s4*/
         s[0] = _mm512_ternarylogic_epi64(s[0],aux[1],aux[2],0xD2);/*s[0] = s0*/
         s[1] = _mm512_ternarylogic_epi64(aux[1],aux[2],aux[3],0xD2);/*s[1] = s1*/
-        aux[6] = _mm512_loadu_si512((__m512i*)RC+i+1);
+        aux[6] = _mm512_loadu_si512((const __m512i*)RC+i+1);
         s[2] = _mm512_ternarylogic_epi64(aux[2],aux[3],aux[4],0xD2);/*s[2] = s2*/
         
         s[0] = _mm512_xor_si512(s[0],aux[6]);
@@ -264,5 +404,4 @@ void keccakf(__m512i *s){
         s[23] = _mm512_ternarylogic_epi64(aux[3],aux[4],aux[0],0xD2);/*s[23] = s23*/
         s[24] = _mm512_ternarylogic_epi64(aux[4],aux[0],aux[1],0xD2);/*s[24] = s24*/
 	}
-}	
-
+}

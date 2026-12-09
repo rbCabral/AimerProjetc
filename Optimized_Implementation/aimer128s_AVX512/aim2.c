@@ -4,6 +4,7 @@
 #include "field.h"
 #include "hash.h"
 #include "params.h"
+#include "prof.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -342,21 +343,26 @@ void generate_matrices_L_and_U(
         GF vector_b,
         const uint8_t iv[AIM2_IV_SIZE])
 {
+  PROF_DECL;
   uint8_t buf[AIM2_NUM_BYTES_FIELD];
   uint64_t ormask, lmask, umask;
   hash_instance ctx;
   GF temp = {0,};
 
   // initialize hash
+  PROF_BEGIN();
   hash_init(&ctx);
   hash_update(&ctx, iv, AIM2_IV_SIZE);
   hash_final(&ctx);
+  PROF_END(PROF_SHAKE_MATRIX);
 
   for (size_t num = 0; num < AIM2_NUM_INPUT_SBOX; num++)
   {
     for (size_t row = 0; row < AIM2_NUM_BITS_FIELD; row++)
     {
+      PROF_BEGIN();
       hash_squeeze(&ctx, buf, AIM2_NUM_BYTES_FIELD);
+      PROF_END(PROF_SHAKE_MATRIX);
       GF_from_bytes(temp, buf);
 
       ormask = ((uint64_t)1) << (row % 64);
@@ -382,7 +388,9 @@ void generate_matrices_L_and_U(
     }
   }
 
+  PROF_BEGIN();
   hash_squeeze(&ctx, (uint8_t *)vector_b, AIM2_NUM_BYTES_FIELD);
+  PROF_END(PROF_SHAKE_MATRIX);
 }
 
 void generate_matrix_LU(GF matrix_A[AIM2_NUM_INPUT_SBOX][AIM2_NUM_BITS_FIELD],

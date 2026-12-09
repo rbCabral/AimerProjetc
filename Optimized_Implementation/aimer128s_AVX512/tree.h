@@ -25,4 +25,10 @@ void reconstruct_tree(uint8_t nodes[2 * AIMER_N - 2][AIMER_SEED_SIZE],
                       size_t rep_index,
                       size_t cover_index);
 
+void reconstruct_tree_AVX512(uint8_t nodes[2 * AIMER_N - 2][AIMER_SEED_SIZE],
+                             const uint8_t salt[AIMER_SALT_SIZE],
+                             const uint8_t reveal_path[AIMER_LOGN][AIMER_SEED_SIZE],
+                             size_t rep_index,
+                             size_t cover_index);
+
 #endif // TREE_H

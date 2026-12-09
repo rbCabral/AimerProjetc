@@ -64,4 +64,11 @@ void run_phase_2_and_3(signature_t *sign,
                        GF alpha_v_shares[AIMER_T][2][AIMER_N],
                        const mult_chk_N_t mult_chk[AIMER_T]);
 
+#define run_phase_2_to_5 AIMER_NAMESPACE(run_phase_2_to_5)
+void run_phase_2_to_5(signature_t *sign,
+                      uint8_t commits[AIMER_T][AIMER_N][AIMER_COMMIT_SIZE],
+                      uint8_t nodes[AIMER_T][2 * AIMER_N - 1][AIMER_SEED_SIZE],
+                      const mult_chk_N_t mult_chk[AIMER_T],
+                      GF alpha_v_shares[AIMER_T][2][AIMER_N]);
+
 #endif // SIGN_H

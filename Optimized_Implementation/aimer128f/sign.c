@@ -14,6 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bench.h"
+
+
+#define BENCH 1500
+
 void commit_and_expand_tape_x4(tape_t *tapes, uint8_t *commits,
                                const hash_instance_x4 *ctx_precom,
                                const uint8_t *seeds, size_t rep, size_t party)
@@ -294,32 +299,16 @@ int crypto_sign_keypair(uint8_t *pk, uint8_t *sk)
   return 0;
 }
 
-int crypto_sign_signature(uint8_t *sig, size_t *siglen,
-        const uint8_t *m, size_t mlen,
-        const uint8_t *sk)
+// Fases 2 a 5 da assinatura (desafios, simulacao da verificacao de
+// multiplicacao e abertura das visoes), a partir das saidas da fase 1.
+// Separada da assinatura para ser medida isoladamente (tests/test_speed).
+void run_phase_2_to_5(signature_t *sign,
+                      uint8_t commits[AIMER_T][AIMER_N][AIMER_COMMIT_SIZE],
+                      uint8_t nodes[AIMER_T][2 * AIMER_N - 1][AIMER_SEED_SIZE],
+                      const mult_chk_N_t mult_chk[AIMER_T],
+                      GF alpha_v_shares[AIMER_T][2][AIMER_N])
 {
   hash_instance ctx;
-  signature_t *sign = (signature_t *)sig;
-
-  //////////////////////////////////////////////////////////////////////////
-  // Phase 1: Committing to the seeds and the execution views of parties. //
-  //////////////////////////////////////////////////////////////////////////
-
-  // nodes for seed trees
-  uint8_t nodes[AIMER_T][2 * AIMER_N - 1][AIMER_SEED_SIZE];
-
-  // commitments for seeds
-  uint8_t commits[AIMER_T][AIMER_N][AIMER_COMMIT_SIZE];
-
-  // multiplication check inputs
-  mult_chk_N_t mult_chk[AIMER_T];
-
-  // multiplication check outputs
-  GF alpha_v_shares[AIMER_T][2][AIMER_N];
-
-  run_phase_1(sign, commits,
-              (uint8_t (*)[2 * AIMER_N - 1][AIMER_SEED_SIZE])nodes, mult_chk,
-              alpha_v_shares, sk, m, mlen);
 
   /////////////////////////////////////////////////////////////////
   // Phase 2, 3: Challenging and committing to the simulation of //
@@ -359,6 +348,38 @@ int crypto_sign_signature(uint8_t *sig, size_t *siglen,
     GF_to_bytes(sign->proofs[rep].missing_alpha_share_bytes,
                 alpha_v_shares[rep][0][i_bar]);
   }
+}
+
+int crypto_sign_signature(uint8_t *sig, size_t *siglen,
+        const uint8_t *m, size_t mlen,
+        const uint8_t *sk)
+{
+  signature_t *sign = (signature_t *)sig;
+
+  //////////////////////////////////////////////////////////////////////////
+  // Phase 1: Committing to the seeds and the execution views of parties. //
+  //////////////////////////////////////////////////////////////////////////
+
+  // nodes for seed trees
+  uint8_t nodes[AIMER_T][2 * AIMER_N - 1][AIMER_SEED_SIZE];
+
+  // commitments for seeds
+  uint8_t commits[AIMER_T][AIMER_N][AIMER_COMMIT_SIZE];
+
+  // multiplication check inputs
+  mult_chk_N_t mult_chk[AIMER_T];
+
+  // multiplication check outputs
+  GF alpha_v_shares[AIMER_T][2][AIMER_N];
+
+  run_phase_1(sign, commits,
+              (uint8_t (*)[2 * AIMER_N - 1][AIMER_SEED_SIZE])nodes, mult_chk,
+              alpha_v_shares, sk, m, mlen);
+
+  run_phase_2_to_5(sign, commits,
+                   (uint8_t (*)[2 * AIMER_N - 1][AIMER_SEED_SIZE])nodes,
+                   mult_chk, alpha_v_shares);
+
   *siglen = CRYPTO_BYTES;
 
   return 0;
